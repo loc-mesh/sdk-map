@@ -107,6 +107,7 @@ This package refreshes a token at 80% of its life, so a map does not go blank pa
 onError: (e) => {
   // e.code is one of:
   //   credential_rejected   the key or token was refused
+  //   region_not_allowed    the key is limited to other regions; the rest still draws
   //   module_not_enabled    valid credential, Maps module not on for this tenant
   //   no_map_data           nothing published for this environment
   //   discovery_failed      could not ask the service what it serves
@@ -119,6 +120,8 @@ onError: (e) => {
 ```
 
 Credentials are stripped from every error before it reaches you.
+
+A map key can be limited to some regions. On the world map, a key limited to Australia draws Australia in detail and the rest of the planet from the world map. If any part of the map asks for a region the key does not allow, the control reports `region_not_allowed` with `fatal: false`, and everything else keeps drawing. A map pinned to a region the key does not allow (`region: 'japan'` with an Australia-only key) has nothing it may draw, so the same code arrives with `fatal: true`: add the region to the key in the management portal, or use another key.
 
 ### When the service says "too many"
 
