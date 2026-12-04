@@ -73,7 +73,7 @@ export interface MeshMapControls {
 }
 import { Credential, transformRequest, type TokenMinter } from './credentials.js';
 import { discover, regionAt, type Published } from './discovery.js';
-import { classify, type MeshMapError } from './errors.js';
+import { classify, withServiceCode, type MeshMapError } from './errors.js';
 import { themeFor, type Theme, type ThemeColours, type ThemeSetting } from './theme.js';
 import { gate, type GateState } from './pause.js';
 import { registerTileProtocol, rewrite } from './tile-fetch.js';
@@ -254,7 +254,11 @@ export class MeshMap {
     // ⚠️ The handler that would have turned 2026-10-16's blank grey rectangle
     // into one sentence. MapLibre reports tile parse failures on this event and
     // nowhere else, and only if something is listening.
-    map.on('error', (e: unknown) => self.onError(classify((e as { error?: unknown })?.error ?? e)));
+    // The service's own error code is read from the body first, so a region
+    // refusal on the style document is not reported as a refused key.
+    map.on('error', (e: unknown) => {
+      void withServiceCode((e as { error?: unknown })?.error ?? e).then((err) => self.onError(classify(err)));
+    });
 
     self.unsubscribeGate = gate.subscribe((state, resumesAt) => self.onGate(state, resumesAt));
 

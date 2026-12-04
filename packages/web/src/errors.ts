@@ -17,6 +17,12 @@
 export type MeshMapErrorCode =
   /** The map key or token was refused. Usually wrong key, wrong environment, or an origin the key is not allowed on. */
   | 'credential_rejected'
+  /**
+   * The map key is limited to other regions, so this region is not drawn. Not
+   * fatal for map squares: the regions it allows keep working. Fatal only when
+   * the style document itself was refused, which leaves nothing to draw.
+   */
+  | 'region_not_allowed'
   /** Authenticated, but the tenant does not have the Maps module enabled. */
   | 'module_not_enabled'
   /** The environment has no published map data at all, so no region can be served. */
@@ -65,6 +71,34 @@ export function redact(url: string): string {
 }
 
 /**
+ * Put the service's error code into the message of an error the map library
+ * raised itself, so `classify` can read it.
+ *
+ * Map squares come through `fetchTile`, which already does this. The style
+ * document is fetched by the map library, whose error carries the response
+ * body unread: without this, a region refusal on the style reads as a refused
+ * key, and a spent allowance as the per-minute limit. Only a 4xx is read.
+ * Never throws; an unreadable body leaves the error as it was.
+ */
+export async function withServiceCode(raw: unknown): Promise<unknown> {
+  const err = raw as { status?: unknown; message?: unknown; body?: unknown } | null | undefined;
+  if (!err || typeof err.status !== 'number' || err.status < 400 || err.status >= 500) return raw;
+  const body = err.body as { text?: () => Promise<string> } | undefined;
+  if (typeof body?.text !== 'function') return raw;
+  try {
+    const parsed = JSON.parse(await body.text()) as { error?: { code?: unknown } } | null;
+    const code = parsed?.error?.code;
+    const message = String(err.message ?? '');
+    if (typeof code === 'string' && code !== '' && !message.includes(code)) {
+      (err as { message: string }).message = `${message} (${code})`;
+    }
+  } catch {
+    // Not JSON, or not readable: classify what we have.
+  }
+  return raw;
+}
+
+/**
  * Turn whatever the map library threw into something with a cause.
  *
  * ⚠️ The ordering matters. A tile parse failure carries no status, so checking
@@ -85,6 +119,33 @@ export function classify(raw: unknown): MeshMapError {
         'succeeded — this is a problem with the bytes, not the connection.',
       url,
       fatal: false,
+      cause: raw,
+    };
+  }
+
+  // 🔴 A REGION REFUSAL IS NOT A REFUSED KEY. A map key can be limited to some
+  // regions, and the service answers 403 region_not_allowed for the others.
+  // On the world map that is only the part of the planet the key does not
+  // cover: everything else still draws. Reported as credential_rejected, it
+  // was fatal, and told the page the key itself was wrong.
+  //
+  // ⚠️ FATAL ONLY WHEN THE STYLE DOCUMENT ITSELF WAS REFUSED. A refused map
+  // square leaves the rest of the map drawing; a refused style (a map pinned
+  // to a region the key does not allow) leaves nothing to draw.
+  if (status === 403 && /region_not_allowed/.test(message)) {
+    const wholeMap = /\/style\.json(\?|$)/.test(url ?? '');
+    return {
+      code: 'region_not_allowed',
+      message:
+        (wholeMap
+          ? 'This map key is limited to other regions, so this region cannot be drawn. '
+          : 'This map key is limited to other regions, so this region is not drawn. The regions ' +
+            'the key allows keep working. ') +
+        'To draw it, add the region to the key in the management portal, or use a key with no ' +
+        'region limit.',
+      status,
+      url,
+      fatal: wholeMap,
       cause: raw,
     };
   }
